@@ -9,19 +9,19 @@ export async function SiteFooter() {
       <div className="container-page grid gap-12 py-16 lg:grid-cols-12">
         <div className="lg:col-span-4">
           <p className="font-display text-xl font-semibold tracking-[0.28em]">{settings.storeName}</p>
-          <p className="mt-4 max-w-sm text-sm text-muted-foreground">{settings.tagline ?? "Преміальний activewear та базовий гардероб."}</p>
+          <p className="mt-4 max-w-sm text-sm text-muted-foreground">{settings.tagline ?? "Твій стиль. Твій ритм."}</p>
           <NewsletterForm />
         </div>
         <div className="grid grid-cols-2 gap-10 sm:grid-cols-3 lg:col-span-8">
           <div>
             <p className="eyebrow mb-4">Магазин</p>
             <ul className="space-y-2.5 text-sm text-muted-foreground">
-              <li><Link href="/shop?flag=new" className="hover:text-foreground">Новинки</Link></li>
-              <li><Link href="/shop?flag=bestseller" className="hover:text-foreground">Бестселери</Link></li>
+              {nav.flags.new && <li><Link href="/shop?flag=new" className="hover:text-foreground">Новинки</Link></li>}
+              {nav.flags.bestseller && <li><Link href="/shop?flag=bestseller" className="hover:text-foreground">Бестселери</Link></li>}
               {nav.categories.map((c) => (
                 <li key={c.slug}><Link href={`/shop/${c.slug}`} className="hover:text-foreground">{c.name}</Link></li>
               ))}
-              <li><Link href="/shop?flag=sale" className="hover:text-foreground">Розпродаж</Link></li>
+              {nav.flags.sale && <li><Link href="/shop?flag=sale" className="hover:text-foreground">Розпродаж</Link></li>}
             </ul>
           </div>
           <div>
