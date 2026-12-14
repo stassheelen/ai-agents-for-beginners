@@ -6,6 +6,7 @@ import { prisma } from "@/lib/db";
 import { actionError, requireAdmin, type ActionResult } from "@/lib/admin";
 import { invalidateStore } from "@/lib/cache";
 import { removeDemoContent } from "@/lib/demo-content";
+import { deleteStoredFile, r2Enabled } from "@/lib/storage";
 import { roundAllPrices } from "@/lib/round-prices";
 import { slugify } from "@/lib/utils";
 import { colorHexFromName } from "@/lib/color-names";
@@ -217,6 +218,61 @@ export async function deleteProducts(ids: string[]): Promise<ActionResult> {
     await prisma.product.deleteMany({ where: { id: { in: ids } } });
     invalidateStore();
     return { ok: true, message: `Видалено товарів: ${ids.length}` };
+  } catch (e) {
+    return actionError(e);
+  }
+}
+
+/** Deletes every product (variants, photo records and category links go with it); order history keeps its snapshots. */
+export async function deleteAllProducts(): Promise<ActionResult<{ deleted: number }>> {
+  try {
+    await requireAdmin();
+    const { count } = await prisma.product.deleteMany({});
+    invalidateStore();
+    return { ok: true, data: { deleted: count }, message: `Видалено товарів: ${count}` };
+  } catch (e) {
+    return actionError(e);
+  }
+}
+
+/**
+ * Deletes uploaded photo files (R2 / old Blob records) that nothing uses any more, one batch per call:
+ * files still used by banners, the homepage, categories, collections or settings are kept.
+ * Returns how many unused files are left so the page can call it again until it reaches 0.
+ */
+export async function purgeUnusedPhotos(): Promise<ActionResult<{ deleted: number; remaining: number }>> {
+  try {
+    await requireAdmin();
+    const [banners, sections, categories, collections, settings, products] = await Promise.all([
+      prisma.banner.findMany({ select: { image: true, mobileImage: true } }),
+      prisma.homepageSection.findMany({ select: { image: true, mobileImage: true, videoUrl: true } }),
+      prisma.category.findMany({ select: { image: true } }),
+      prisma.collection.findMany({ select: { heroImage: true } }),
+      prisma.settings.findMany({ select: { ogImage: true } }),
+      prisma.product.findMany({ select: { ogImage: true, images: { select: { url: true } } } }),
+    ]);
+    const used = new Set<string>();
+    const add = (u?: string | null) => u && used.add(u);
+    banners.forEach((b) => (add(b.image), add(b.mobileImage)));
+    sections.forEach((x) => (add(x.image), add(x.mobileImage), add(x.videoUrl)));
+    categories.forEach((c) => add(c.image));
+    collections.forEach((c) => add(c.heroImage));
+    settings.forEach((x) => add(x.ogImage));
+    products.forEach((p) => (add(p.ogImage), p.images.forEach((i) => add(i.url))));
+
+    const unusedWhere = { NOT: [{ url: { startsWith: "/demo/" } }, { url: { in: [...used] } }] };
+    const batch = await prisma.media.findMany({ where: unusedWhere, take: 100, select: { id: true, url: true } });
+    // Only R2 / local files are removed from storage; records of the suspended Blob store are just dropped.
+    const r2Base = (process.env.R2_PUBLIC_URL ?? "").trim().replace(/\/+$/, "");
+    const queue = [...batch];
+    const worker = async () => {
+      for (let m = queue.shift(); m; m = queue.shift()) if (r2Enabled() && r2Base && m.url.startsWith(`${r2Base}/`)) await deleteStoredFile(m.url);
+    };
+    await Promise.all(Array.from({ length: 8 }, worker));
+    await prisma.media.deleteMany({ where: { id: { in: batch.map((m) => m.id) } } });
+    const remaining = await prisma.media.count({ where: unusedWhere });
+    if (!remaining) invalidateStore();
+    return { ok: true, data: { deleted: batch.length, remaining } };
   } catch (e) {
     return actionError(e);
   }

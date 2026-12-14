@@ -6,7 +6,7 @@ import { PageHeader } from "@/components/admin/shell";
 import { Button } from "@/components/ui/button";
 import { ProductsTable } from "@/components/admin/products-table";
 import { AdminFilters } from "@/components/admin/filters";
-import { DeleteBrokenPhotoProducts, DeleteEmptyProducts, RoundPricesButton } from "@/components/admin/delete-empty-products";
+import { DeleteAllProducts, DeleteBrokenPhotoProducts, DeleteEmptyProducts, RoundPricesButton } from "@/components/admin/delete-empty-products";
 import { countUnroundedPrices } from "@/lib/round-prices";
 import { DeleteDemoContent } from "@/components/admin/delete-demo-content";
 import { countDemoContent } from "@/lib/demo-content";
@@ -50,7 +50,7 @@ export default async function ProductsPage(props: PageProps<"/admin/products">) 
   const orderBy: Prisma.ProductOrderByWithRelationInput =
     sort === "name" ? { name: "asc" } : sort === "price-asc" ? { price: "asc" } : sort === "price-desc" ? { price: "desc" } : sort === "created-asc" ? { createdAt: "asc" } : { createdAt: "desc" };
 
-  const [total, rows, categories, emptyCount, demo, brokenCount, unrounded] = await Promise.all([
+  const [total, rows, categories, emptyCount, demo, brokenCount, unrounded, totalAll] = await Promise.all([
     prisma.product.count({ where }),
     prisma.product.findMany({
       where,
@@ -81,6 +81,7 @@ export default async function ProductsPage(props: PageProps<"/admin/products">) 
     countDemoContent(),
     prisma.product.count({ where: BROKEN_PHOTO }),
     countUnroundedPrices(),
+    prisma.product.count(),
   ]);
 
   const products = rows.map((p) => ({
@@ -107,6 +108,7 @@ export default async function ProductsPage(props: PageProps<"/admin/products">) 
         actions={
           <>
             <RoundPricesButton count={unrounded} />
+            <DeleteAllProducts count={totalAll} />
             <DeleteDemoContent summary={demo} />
             {content === "broken-photo" && <DeleteBrokenPhotoProducts count={brokenCount} />}
             <DeleteEmptyProducts count={emptyCount} />
