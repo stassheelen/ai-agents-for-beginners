@@ -1,6 +1,6 @@
 import { assertSameOrigin, requireAdmin, UnauthorizedError } from "@/lib/admin";
-import { commitImport, parseFeedText, parseFile, planImport } from "@/lib/importer";
-import { fetchFeed } from "@/lib/yml-feed";
+import { commitImport, parseFile, planImport } from "@/lib/importer";
+import { loadSupplierRows } from "@/lib/supplier-source";
 import { invalidateStore } from "@/lib/cache";
 import { rateLimit } from "@/lib/rate-limit";
 
@@ -22,11 +22,8 @@ export async function POST(req: Request) {
     const feedUrl = form.get("url");
     let parsed;
     if (typeof feedUrl === "string" && feedUrl.trim()) {
-      // XML / YML feed by link (e.g. a supplier's Prom feed): fetched server-side.
-      parsed = parseFeedText(await fetchFeed(feedUrl));
-      // Feeds without a shop name: the feed's site is the supplier.
-      const host = new URL(feedUrl.trim()).hostname.replace(/^www\./, "");
-      for (const r of parsed.rows) r.data.supplier ??= host;
+      // Supplier source by link, fetched server-side: an XML/YML feed or an Excel price list (Ager .xls).
+      parsed = { rows: await loadSupplierRows(feedUrl), unknownColumns: [] };
     } else {
       if (!(file instanceof File)) return Response.json({ error: "Файл не завантажено" }, { status: 400 });
       if (file.size > MAX_FILE) return Response.json({ error: "Файл більше 10 МБ" }, { status: 400 });

@@ -1,21 +1,27 @@
-import { commitImport, parseFeedText } from "@/lib/importer";
-import { fetchFeed } from "@/lib/yml-feed";
+import { Prisma } from "@prisma/client";
+import { commitImport, type ParsedRow } from "@/lib/importer";
+import { loadSupplierRows } from "@/lib/supplier-source";
 import { prisma } from "@/lib/db";
 import { invalidateStore } from "@/lib/cache";
 import { sendTelegram, tgEscape } from "@/lib/telegram";
+import { toMinor } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 
-/** Stop starting new chunks after this, so the function finishes inside maxDuration. */
-const TIME_BUDGET_MS = 240_000;
+/** Stop starting new import chunks after this, so the function finishes inside maxDuration. */
+const TIME_BUDGET_MS = 230_000;
 
-type FeedReport = { url: string; created: number; updated: number; errors: number; outOfStock: number; complete: boolean; error?: string };
+type FeedReport = { url: string; supplier?: string; refreshed: number; created: number; pendingNew: number; outOfStock: number; complete: boolean; error?: string };
 
 /**
- * Daily supplier sync (Vercel Cron, see vercel.json): re-imports every feed in FEED_URLS, so prices, stock,
- * photos and new products follow the supplier, then sets stock 0 on that supplier's variants that are no
- * longer in its feed (nothing is deleted). A summary goes to the owner's Telegram.
+ * Daily supplier sync (Vercel Cron, see vercel.json) for every source in FEED_URLS (XML feeds or the Ager .xls
+ * price list):
+ *  1. sizes/colours already in the store get stock, price and cost in a few bulk statements;
+ *  2. new ones go through the normal importer (photos, categories), as many as fit in the time budget —
+ *     the rest follow on the next run;
+ *  3. once nothing new is left, that supplier's sizes missing from the source get stock 0 (nothing is deleted).
+ * A summary goes to the owner's Telegram.
  */
 export async function GET(req: Request) {
   const secret = process.env.CRON_SECRET;
@@ -26,37 +32,35 @@ export async function GET(req: Request) {
   const feeds: FeedReport[] = [];
 
   for (const url of urls) {
-    const report: FeedReport = { url, created: 0, updated: 0, errors: 0, outOfStock: 0, complete: false };
+    const report: FeedReport = { url, refreshed: 0, created: 0, pendingNew: 0, outOfStock: 0, complete: false };
     feeds.push(report);
     try {
-      const { rows } = parseFeedText(await fetchFeed(url));
-      const host = new URL(url).hostname.replace(/^www\./, "");
-      for (const r of rows) r.data.supplier ??= host;
+      const rows = await loadSupplierRows(url);
+      const supplier = rows[0]?.data.supplier;
+      report.supplier = supplier;
+      const skus = rows.map((r) => r.data.sku).filter((s): s is string => Boolean(s));
+      const existing = new Set((await prisma.productVariant.findMany({ where: { sku: { in: skus } }, select: { sku: true } })).map((v) => v.sku));
 
-      for (let chunk = 0; ; chunk++) {
-        const res = await commitImport(rows, { chunk });
+      report.refreshed = await refreshExisting(rows.filter((r) => existing.has(r.data.sku!)), supplier);
+
+      const fresh = rows.filter((r) => !existing.has(r.data.sku!));
+      let done = fresh.length === 0;
+      for (let chunk = 0; !done && Date.now() - started < TIME_BUDGET_MS; chunk++) {
+        const res = await commitImport(fresh, { chunk });
         report.created += res.created;
-        report.updated += res.updated;
-        report.errors += res.errors;
-        if (res.done) {
-          report.complete = true;
-          break;
-        }
-        if (Date.now() - started > TIME_BUDGET_MS) break;
+        done = Boolean(res.done);
+        report.pendingNew = Math.max(0, (res.totalGroups ?? 0) - (res.processedGroups ?? 0));
       }
 
-      // Only after a full pass: anything of this supplier missing from the feed is sold out there.
-      if (report.complete) {
-        const supplier = rows[0]?.data.supplier;
-        const skus = rows.map((r) => r.data.sku).filter((s): s is string => Boolean(s));
-        if (supplier && skus.length) {
-          const { count } = await prisma.productVariant.updateMany({
-            where: { product: { supplier }, sku: { notIn: skus }, stock: { gt: 0 } },
-            data: { stock: 0 },
-          });
-          report.outOfStock = count;
-        }
+      // Only when the whole source is in the store: whatever of this supplier is missing has sold out there.
+      if (done && supplier && skus.length) {
+        const { count } = await prisma.productVariant.updateMany({
+          where: { product: { supplier }, sku: { notIn: skus }, stock: { gt: 0 } },
+          data: { stock: 0 },
+        });
+        report.outOfStock = count;
       }
+      report.complete = done;
     } catch (e) {
       report.error = e instanceof Error ? e.message : "Помилка";
     }
@@ -64,12 +68,50 @@ export async function GET(req: Request) {
 
   invalidateStore();
   if (feeds.length) {
-    const lines = feeds.map((f) =>
-      f.error
-        ? `❌ ${tgEscape(f.url)}\n${tgEscape(f.error)}`
-        : `${f.complete ? "✅" : "⏳"} ${tgEscape(new URL(f.url).hostname)}: нових ${f.created}, оновлено ${f.updated}, закінчились ${f.outOfStock}${f.errors ? `, помилок ${f.errors}` : ""}${f.complete ? "" : " (не встиг за один запуск — залишки не перевірено)"}`,
-    );
+    const lines = feeds.map((f) => {
+      const name = tgEscape(f.supplier ?? new URL(f.url).hostname);
+      if (f.error) return `❌ ${name}: ${tgEscape(f.error)}`;
+      return `${f.complete ? "✅" : "⏳"} ${name}: оновлено ${f.refreshed}, нових ${f.created}, закінчились ${f.outOfStock}${f.complete ? "" : `, ще ${f.pendingNew} нових моделей — завтра`}`;
+    });
     await sendTelegram(`🔄 <b>Оновлення каталогу</b>\n${lines.join("\n")}`);
   }
   return Response.json({ feeds });
+}
+
+/** Stock, price and purchase price of variants already in the store, in batches of plain UPDATE … FROM (VALUES …). */
+async function refreshExisting(rows: ParsedRow[], supplier: string | undefined) {
+  if (!rows.length) return 0;
+  const variants = rows.map((r) => ({
+    sku: r.data.sku!,
+    stock: Math.max(0, parseInt(r.data.stock ?? "0", 10) || 0),
+    price: toMinor(r.data.price) ?? 0,
+  }));
+  // Product price = cheapest size, cost from the source; the product is found by its model SKU.
+  const products = new Map<string, { price: number; cost: number | null }>();
+  for (const r of rows) {
+    const key = r.data.parentSku || r.data.sku!;
+    const price = toMinor(r.data.price) ?? 0;
+    const cost = r.data.cost ? toMinor(r.data.cost) : null;
+    const p = products.get(key);
+    products.set(key, { price: p ? Math.min(p.price, price) : price, cost: p?.cost ?? cost });
+  }
+
+  let updated = 0;
+  for (let i = 0; i < variants.length; i += 1000) {
+    const values = Prisma.join(variants.slice(i, i + 1000).map((v) => Prisma.sql`(${v.sku}, ${v.stock}::int, ${v.price}::int)`));
+    updated += await prisma.$executeRaw`UPDATE "ProductVariant" AS v SET "stock" = d.stock, "price" = d.price, "updatedAt" = now()
+      FROM (VALUES ${values}) AS d(sku, stock, price) WHERE v."sku" = d.sku`;
+  }
+  const list = [...products];
+  for (let i = 0; i < list.length; i += 1000) {
+    const values = Prisma.join(list.slice(i, i + 1000).map(([sku, p]) => Prisma.sql`(${sku}, ${p.price}::int, ${p.cost}::int)`));
+    await prisma.$executeRaw`UPDATE "Product" AS p SET "price" = d.price, "costPrice" = COALESCE(d.cost, p."costPrice"), "updatedAt" = now()
+      FROM (VALUES ${values}) AS d(sku, price, cost) WHERE p."sku" = d.sku`;
+  }
+  // A size priced like its product carries no override (same convention as the importer).
+  if (supplier) {
+    await prisma.$executeRaw`UPDATE "ProductVariant" AS v SET "price" = NULL FROM "Product" AS p
+      WHERE v."productId" = p."id" AND p."supplier" = ${supplier} AND v."price" = p."price"`;
+  }
+  return updated;
 }
