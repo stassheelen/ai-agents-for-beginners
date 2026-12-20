@@ -96,18 +96,18 @@ type SyncFeed = { supplier?: string; refreshed: number; created: number; pending
  * Runs the nightly supplier sync now (stock, prices, new models). Each request is time-boxed on the server,
  * so the button repeats it until every source is fully in the store.
  */
-export function SyncSuppliersButton() {
+export function SyncSuppliersButton({ name, url }: { name: string; url: string }) {
   const router = useRouter();
   const [busy, setBusy] = React.useState(false);
   const run = async () => {
     setBusy(true);
-    const toastId = toast.loading("Завантажую прайс постачальника…");
+    const toastId = toast.loading(`Завантажую прайс ${name}…`);
     let created = 0;
     let refreshed = 0;
     let outOfStock = 0;
     try {
       for (let pass = 0, stalled = 0; pass < 40; pass++) {
-        const res = await fetch("/api/admin/sync-feeds", { method: "POST" });
+        const res = await fetch("/api/admin/sync-feeds", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url }) });
         const body = (await res.json().catch(() => ({}))) as { feeds?: SyncFeed[]; error?: string };
         if (!res.ok || !body.feeds) throw new Error(body.error ?? "Не вдалося оновити");
         const failed = body.feeds.find((f) => f.error);
@@ -123,7 +123,7 @@ export function SyncSuppliersButton() {
         toast.loading(`Додано нових моделей: ${created}, ще ${pending}… Не закривайте сторінку`, { id: toastId });
         router.refresh();
       }
-      toast.success(`Готово: оновлено розмірів ${refreshed}, нових моделей ${created}, закінчились ${outOfStock}`, { id: toastId });
+      toast.success(`${name}: оновлено розмірів ${refreshed}, нових моделей ${created}, закінчились ${outOfStock}`, { id: toastId });
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Не вдалося оновити", { id: toastId });
     } finally {
@@ -133,7 +133,7 @@ export function SyncSuppliersButton() {
   };
   return (
     <Button variant="outline" size="sm" disabled={busy} onClick={run}>
-      <RefreshCw className={busy ? "animate-spin" : undefined} /> {busy ? "Оновлюю…" : "Оновити з постачальника"}
+      <RefreshCw className={busy ? "animate-spin" : undefined} /> {busy ? `Оновлюю ${name}…` : `Оновити з ${name}`}
     </Button>
   );
 }

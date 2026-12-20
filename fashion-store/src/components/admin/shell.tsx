@@ -19,6 +19,7 @@ import {
   Percent,
   Settings,
   ShoppingCart,
+  Truck,
   Users,
   X,
 } from "lucide-react";
@@ -30,6 +31,7 @@ const NAV = [
   { href: "/admin", label: "Огляд", icon: LayoutDashboard },
   { href: "/admin/orders", label: "Замовлення", icon: ShoppingCart },
   { href: "/admin/products", label: "Товари", icon: Package },
+  { href: "/admin/suppliers", label: "Постачальники", icon: Truck },
   { href: "/admin/categories", label: "Категорії", icon: FolderTree },
   { href: "/admin/collections", label: "Колекції", icon: Layers },
   { href: "/admin/customers", label: "Клієнти", icon: Users },

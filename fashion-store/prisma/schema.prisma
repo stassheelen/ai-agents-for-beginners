@@ -517,6 +517,16 @@ model Settings {
   updatedAt             DateTime @updatedAt
 }
 
+/// Supplier price lists / feeds the store syncs from (admin → Постачальники, nightly cron, "Оновити з …" buttons).
+model SupplierSource {
+  id         String    @id @default(cuid())
+  name       String
+  url        String    @unique
+  createdAt  DateTime  @default(now())
+  lastSyncAt DateTime?
+  lastResult String?
+}
+
 /// Fixed-window counters used by the DB-backed rate limiter (works across serverless instances).
 model RateLimit {
   key         String   @id

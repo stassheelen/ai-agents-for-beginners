@@ -17,23 +17,43 @@ export type FeedReport = {
   error?: string;
 };
 
-/** Supplier sources from the FEED_URLS env (XML feeds or the Ager .xls price list), separated by spaces or commas. */
-export function supplierFeedUrls() {
+export type SupplierSourceInfo = { id?: string; name: string; url: string; lastSyncAt?: Date | null; lastResult?: string | null };
+
+/** Sources from the FEED_URLS env (set in Vercel), separated by spaces or commas. */
+function envFeedUrls() {
   return (process.env.FEED_URLS ?? "").split(/[\s,]+/).filter(Boolean);
 }
 
+/** "https://ager.ua/…" → "Ager": a label for a source that only has a link. */
+export function nameFromUrl(url: string) {
+  try {
+    const label = new URL(url).hostname.replace(/^www\./, "").split(".")[0];
+    return label.charAt(0).toUpperCase() + label.slice(1);
+  } catch {
+    return url;
+  }
+}
+
+/** Every supplier source: the ones added in admin → Постачальники, then FEED_URLS links not already among them. */
+export async function listSupplierSources(): Promise<SupplierSourceInfo[]> {
+  const saved = await prisma.supplierSource.findMany({ orderBy: { createdAt: "asc" } });
+  const known = new Set(saved.map((s) => s.url));
+  return [...saved, ...envFeedUrls().filter((url) => !known.has(url)).map((url) => ({ name: nameFromUrl(url), url }))];
+}
+
 /**
- * Supplier sync for every source in FEED_URLS, used by the daily cron and the admin "update now" button:
+ * Supplier sync, used by the daily cron (all sources) and the admin "Оновити з …" buttons (one source):
  *  1. sizes/colours already in the store get stock, price and cost in a few bulk statements;
  *  2. new ones go through the normal importer (photos, categories), as many as fit in `budgetMs` —
  *     the rest follow on the next run;
  *  3. once nothing new is left, that supplier's sizes missing from the source get stock 0 (nothing is deleted).
  */
-export async function syncSupplierFeeds(budgetMs: number): Promise<FeedReport[]> {
+export async function syncSupplierFeeds(budgetMs: number, sources?: SupplierSourceInfo[]): Promise<FeedReport[]> {
   const started = Date.now();
   const feeds: FeedReport[] = [];
 
-  for (const url of supplierFeedUrls()) {
+  for (const source of sources ?? (await listSupplierSources())) {
+    const { url } = source;
     const report: FeedReport = { url, refreshed: 0, created: 0, pendingNew: 0, outOfStock: 0, complete: false };
     feeds.push(report);
     try {
@@ -66,18 +86,29 @@ export async function syncSupplierFeeds(budgetMs: number): Promise<FeedReport[]>
     } catch (e) {
       report.error = e instanceof Error ? e.message : "Помилка";
     }
+    if (source.id) {
+      await prisma.supplierSource
+        .update({ where: { id: source.id }, data: { lastSyncAt: new Date(), lastResult: summarize(report) } })
+        .catch(() => undefined);
+    }
   }
 
   invalidateStore();
   return feeds;
 }
 
+/** Short plain-text result of one source's pass (shown on the suppliers page). */
+function summarize(f: FeedReport) {
+  if (f.error) return `Помилка: ${f.error}`;
+  return `оновлено ${f.refreshed}, нових ${f.created}, закінчились ${f.outOfStock}${f.complete ? "" : `, ще ${f.pendingNew} нових моделей`}`;
+}
+
 /** One line per source for the Telegram summary. */
 export function formatSyncReport(feeds: FeedReport[]) {
   return feeds.map((f) => {
-    const name = tgEscape(f.supplier ?? new URL(f.url).hostname);
+    const name = tgEscape(f.supplier ?? nameFromUrl(f.url));
     if (f.error) return `❌ ${name}: ${tgEscape(f.error)}`;
-    return `${f.complete ? "✅" : "⏳"} ${name}: оновлено ${f.refreshed}, нових ${f.created}, закінчились ${f.outOfStock}${f.complete ? "" : `, ще ${f.pendingNew} нових моделей — завтра`}`;
+    return `${f.complete ? "✅" : "⏳"} ${name}: ${tgEscape(summarize(f))}${f.complete ? "" : " — завтра"}`;
   });
 }
 
