@@ -6,7 +6,8 @@ import { PageHeader } from "@/components/admin/shell";
 import { Button } from "@/components/ui/button";
 import { ProductsTable } from "@/components/admin/products-table";
 import { AdminFilters, MoreActions } from "@/components/admin/filters";
-import { DeleteAllProducts, DeleteBrokenPhotoProducts, DeleteEmptyProducts, RoundPricesButton } from "@/components/admin/delete-empty-products";
+import { DeleteAllProducts, DeleteBrokenPhotoProducts, DeleteEmptyProducts, RoundPricesButton, SyncSuppliersButton } from "@/components/admin/delete-empty-products";
+import { supplierFeedUrls } from "@/lib/supplier-sync";
 import { countUnroundedPrices } from "@/lib/round-prices";
 import { DeleteDemoContent } from "@/components/admin/delete-demo-content";
 import { countDemoContent } from "@/lib/demo-content";
@@ -112,6 +113,7 @@ export default async function ProductsPage(props: PageProps<"/admin/products">) 
                 <Plus /> Додати товар
               </Link>
             </Button>
+            {supplierFeedUrls().length > 0 && <SyncSuppliersButton />}
             <MoreActions>
               <RoundPricesButton count={unrounded} />
               <DeleteAllProducts count={totalAll} />

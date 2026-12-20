@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { useRouter } from "next/navigation";
-import { Coins, Trash2 } from "lucide-react";
+import { Coins, RefreshCw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { deleteAllProducts, deleteBrokenPhotoProducts, deleteEmptyProducts, purgeUnusedPhotos, roundPrices } from "@/actions/admin/products";
 import { Button } from "@/components/ui/button";
@@ -86,6 +86,54 @@ export function RoundPricesButton({ count }: { count: number }) {
       }}
     >
       <Coins /> Округлити ціни ({count})
+    </Button>
+  );
+}
+
+type SyncFeed = { supplier?: string; refreshed: number; created: number; pendingNew: number; outOfStock: number; complete: boolean; error?: string };
+
+/**
+ * Runs the nightly supplier sync now (stock, prices, new models). Each request is time-boxed on the server,
+ * so the button repeats it until every source is fully in the store.
+ */
+export function SyncSuppliersButton() {
+  const router = useRouter();
+  const [busy, setBusy] = React.useState(false);
+  const run = async () => {
+    setBusy(true);
+    const toastId = toast.loading("Завантажую прайс постачальника…");
+    let created = 0;
+    let refreshed = 0;
+    let outOfStock = 0;
+    try {
+      for (let pass = 0, stalled = 0; pass < 40; pass++) {
+        const res = await fetch("/api/admin/sync-feeds", { method: "POST" });
+        const body = (await res.json().catch(() => ({}))) as { feeds?: SyncFeed[]; error?: string };
+        if (!res.ok || !body.feeds) throw new Error(body.error ?? "Не вдалося оновити");
+        const failed = body.feeds.find((f) => f.error);
+        if (failed) throw new Error(`${failed.supplier ?? "Постачальник"}: ${failed.error}`);
+        const step = body.feeds.reduce((n, f) => n + f.created, 0);
+        created += step;
+        refreshed = Math.max(refreshed, body.feeds.reduce((n, f) => n + f.refreshed, 0));
+        outOfStock += body.feeds.reduce((n, f) => n + f.outOfStock, 0);
+        const pending = body.feeds.reduce((n, f) => n + (f.complete ? 0 : f.pendingNew), 0);
+        if (body.feeds.every((f) => f.complete)) break;
+        stalled = step ? 0 : stalled + 1;
+        if (stalled >= 2) throw new Error(`Нові моделі не додаються (залишилось ${pending}). Спробуйте пізніше.`);
+        toast.loading(`Додано нових моделей: ${created}, ще ${pending}… Не закривайте сторінку`, { id: toastId });
+        router.refresh();
+      }
+      toast.success(`Готово: оновлено розмірів ${refreshed}, нових моделей ${created}, закінчились ${outOfStock}`, { id: toastId });
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Не вдалося оновити", { id: toastId });
+    } finally {
+      setBusy(false);
+      router.refresh();
+    }
+  };
+  return (
+    <Button variant="outline" size="sm" disabled={busy} onClick={run}>
+      <RefreshCw className={busy ? "animate-spin" : undefined} /> {busy ? "Оновлюю…" : "Оновити з постачальника"}
     </Button>
   );
 }
