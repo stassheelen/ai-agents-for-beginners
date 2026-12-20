@@ -12,6 +12,8 @@ import { getPaymentProvider, type PaymentInit } from "@/lib/providers/payment";
 import { DELIVERY_METHODS, novaPoshta } from "@/lib/providers/delivery";
 import { siteUrl } from "@/lib/utils";
 import { invalidateStore } from "@/lib/cache";
+import { after } from "next/server";
+import { notifyNewOrder } from "@/lib/telegram";
 
 export async function checkPromo(code: string) {
   if (!(await limitByIp("promo", 20, 300))) return { ok: false as const, error: "Забагато спроб. Спробуйте пізніше." };
@@ -184,6 +186,8 @@ export async function placeOrder(input: CheckoutInput): Promise<CheckoutResult> 
 
     await clearCartId();
     invalidateStore();
+    // Owner gets the order in Telegram (grouped by supplier) once the buyer already has the response.
+    after(() => notifyNewOrder(order.id).catch((e) => console.warn("notifyNewOrder", e)));
     const token = orderToken(order.id);
     const resultUrl = siteUrl(`/checkout/success?order=${order.id}&t=${token}`);
     const payment = await provider.createPayment(order, { resultUrl, callbackUrl: siteUrl(`/api/payments/${provider.id}/callback`) });
