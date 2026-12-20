@@ -2,6 +2,7 @@ import { getSettings } from "@/lib/queries";
 import { prisma } from "@/lib/db";
 import { PageHeader } from "@/components/admin/shell";
 import { SettingsForm } from "@/components/admin/settings-form";
+import { AgentApiCard } from "@/components/admin/agent-api-card";
 import { blobEnabled, r2Enabled } from "@/lib/storage";
 import { novaPoshta } from "@/lib/providers/delivery";
 import { getPaymentProvider } from "@/lib/providers/payment";
@@ -10,6 +11,7 @@ export const metadata = { title: "Налаштування" };
 
 export default async function SettingsPage() {
   const s = await prisma.settings.findUnique({ where: { id: "default" } }) ?? (await getSettings());
+  const agentToken = await prisma.agentToken.findFirst({ select: { lastUsedAt: true } });
   return (
     <>
       <PageHeader title="Налаштування" description="Дані магазину, доставка, SEO за замовчуванням та інформаційні тексти." />
@@ -39,6 +41,7 @@ export default async function SettingsPage() {
           { name: `Онлайн-оплата карткою (${getPaymentProvider("card").name})`, ok: getPaymentProvider("card").id !== "manual", hint: "LIQPAY_PUBLIC_KEY / LIQPAY_PRIVATE_KEY" },
         ]}
       />
+      <AgentApiCard active={Boolean(agentToken)} lastUsedAt={agentToken?.lastUsedAt?.toISOString() ?? null} />
     </>
   );
 }
