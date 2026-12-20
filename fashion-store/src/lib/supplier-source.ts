@@ -24,6 +24,14 @@ const num = (v: unknown) => {
   return Number.isFinite(n) ? n : 0;
 };
 
+/**
+ * The price list links photos on a random subdomain (e.g. seiheegha8ive7ochi9p.ager.ua) that does not answer;
+ * the same path on ager.ua serves the photo.
+ */
+export function agerPhotoUrl(raw: string) {
+  return raw.replace(/^https?:\/\/[a-z0-9-]+\.ager\.ua\//i, "https://ager.ua/");
+}
+
 /** Reads the Ager stock & price list. Throws when the sheet does not look like one. */
 export function parseAgerPriceList(buffer: Buffer): ParsedRow[] {
   const wb = XLSX.read(buffer, { type: "buffer", dense: true, cellHTML: false, cellFormula: false, cellStyles: false });
@@ -72,7 +80,7 @@ export function parseAgerPriceList(buffer: Buffer): ParsedRow[] {
       cost: String(num(x[at.cost]) || ""),
       stock: String(Math.max(0, Math.floor(num(x[at.qty])))),
       description: [material && `Склад: ${material}`, dims && `Заміри: ${dims}`, country && `Країна виробника: ${country === "Украина" ? "Україна" : country}`].filter(Boolean).join("\n") || undefined,
-      images: photoCols.map((i) => cell(x[i])).filter((u) => /^https?:\/\//i.test(u)).join(" ") || undefined,
+      images: photoCols.map((i) => agerPhotoUrl(cell(x[i]))).filter((u) => /^https?:\/\//i.test(u)).join(" ") || undefined,
       status: "published",
       brand: cell(x[at.brand]) || undefined,
       material: material || undefined,

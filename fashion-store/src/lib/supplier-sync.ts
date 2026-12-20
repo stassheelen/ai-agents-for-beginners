@@ -52,6 +52,10 @@ export async function syncSupplierFeeds(budgetMs: number, sources?: SupplierSour
   const started = Date.now();
   const feeds: FeedReport[] = [];
 
+  // Photos imported from Ager's dead photo subdomain: point them at ager.ua, where the same path works.
+  await prisma.$executeRaw`UPDATE "ProductImage" SET "url" = regexp_replace("url", '^https?://[a-z0-9-]+[.]ager[.]ua/', 'https://ager.ua/')
+    WHERE "url" ~ '^https?://[a-z0-9-]+[.]ager[.]ua/'`;
+
   for (const source of sources ?? (await listSupplierSources())) {
     const { url } = source;
     const report: FeedReport = { url, refreshed: 0, created: 0, pendingNew: 0, outOfStock: 0, complete: false };
